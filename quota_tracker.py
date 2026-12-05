@@ -34,6 +34,7 @@ class QuotaSummaryData:
     account_tier: str
     account_email: str
     is_live_rpc: bool
+    has_short_term: bool = True
 
 
 class QuotaTracker:
@@ -90,6 +91,32 @@ class QuotaTracker:
             if self._test_rpc(self.cached_port, self.cached_token):
                 return self.cached_port, self.cached_token
 
+        # 1. Antigravity 2.37+ daemon discovery 파일 (~/.gemini/antigravity/daemon/*.json) 확인
+        daemon_dir = Path.home() / ".gemini" / "antigravity" / "daemon"
+        if daemon_dir.is_dir():
+            daemon_files = sorted(
+                daemon_dir.glob("*.json"),
+                key=lambda f: f.stat().st_mtime,
+                reverse=True,
+            )
+            for df in daemon_files:
+                try:
+                    info = json.loads(df.read_text(encoding="utf-8"))
+                    pid = info.get("pid")
+                    port = info.get("httpPort")
+                    csrf_token = info.get("csrfToken")
+                    if not port or not csrf_token:
+                        continue
+                    if pid and not Path(f"/proc/{pid}").exists():
+                        continue
+                    if self._test_rpc(int(port), csrf_token):
+                        self.cached_port = int(port)
+                        self.cached_token = csrf_token
+                        return self.cached_port, self.cached_token
+                except Exception:
+                    continue
+
+        # 2. 구버전 호환: /proc/<pid>/cmdline 에서 --csrf_token 탐색
         for p in glob.glob("/proc/[0-9]*/cmdline"):
             try:
                 with open(p, "rb") as f:
@@ -183,8 +210,17 @@ class QuotaTracker:
                     ustatus = data_s.get("userStatus", {})
                     self.user_email = ustatus.get("email", "")
                     tier_info = ustatus.get("userTier", {})
-                    if isinstance(tier_info, dict) and tier_info.get("name"):
-                        self.user_tier = "Pro" if "pro" in tier_info.get("name", "").lower() else tier_info.get("name")
+                    if isinstance(tier_info, dict) and (tier_info.get("id") or tier_info.get("name")):
+                        tier_id = tier_info.get("id", "").lower()
+                        tier_name = tier_info.get("name", "").lower()
+                        if "ultra" in tier_id or "ultra" in tier_name:
+                            self.user_tier = "Ultra"
+                        elif "pro" in tier_id or "pro" in tier_name:
+                            self.user_tier = "Pro"
+                        elif "plus" in tier_id or "starter" in tier_name:
+                            self.user_tier = "Plus"
+                        else:
+                            self.user_tier = tier_info.get("name") or "Free"
                     elif ustatus.get("planStatus", {}).get("planInfo", {}).get("planName"):
                         self.user_tier = ustatus["planStatus"]["planInfo"]["planName"]
             except Exception:
@@ -273,6 +309,7 @@ class QuotaTracker:
         )
 
         group_display = "Gemini Models"
+        has_short_term = False
         if selected_group:
             group_display = selected_group.get("displayName", group_display)
             for b in selected_group.get("buckets", []):
@@ -298,6 +335,7 @@ class QuotaTracker:
                     weekly_metric = metric
                 elif window == "5h" or "5h" in b.get("bucketId", ""):
                     short_metric = metric
+                    has_short_term = True
 
         return QuotaSummaryData(
             group_name=group_display,
@@ -306,6 +344,7 @@ class QuotaTracker:
             account_tier=self.user_tier,
             account_email=self.user_email,
             is_live_rpc=bool(self.last_quota_summary),
+            has_short_term=has_short_term,
         )
 
     def update_window_position(self, x: int, y: int) -> None:

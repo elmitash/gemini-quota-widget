@@ -168,20 +168,22 @@ class GeminiQuotaWidget(QWidget):
         card_layout.addLayout(weekly_box)
 
         # 4. 5시간/일간 남은 한도 (Five Hour Limit Remaining) 섹션 - 하단 배치
-        short_box = QVBoxLayout()
+        self.short_container = QWidget(self.card)
+        short_box = QVBoxLayout(self.short_container)
+        short_box.setContentsMargins(0, 0, 0, 0)
         short_box.setSpacing(4)
 
         short_header = QHBoxLayout()
-        self.lbl_short_title = QLabel("FIVE-HOUR LIMIT REMAINING", self.card)
+        self.lbl_short_title = QLabel("FIVE-HOUR LIMIT REMAINING", self.short_container)
         self.lbl_short_title.setObjectName("sectionSubTitle")
-        self.lbl_short_pct = QLabel("100.0%", self.card)
+        self.lbl_short_pct = QLabel("100.0%", self.short_container)
         self.lbl_short_pct.setObjectName("pctLabel")
         short_header.addWidget(self.lbl_short_title)
         short_header.addStretch()
         short_header.addWidget(self.lbl_short_pct)
         short_box.addLayout(short_header)
 
-        self.bar_short = QProgressBar(self.card)
+        self.bar_short = QProgressBar(self.short_container)
         self.bar_short.setObjectName("shortProgressBar")
         self.bar_short.setTextVisible(False)
         self.bar_short.setFixedHeight(8)
@@ -189,16 +191,16 @@ class GeminiQuotaWidget(QWidget):
         short_box.addWidget(self.bar_short)
 
         short_stats = QHBoxLayout()
-        self.lbl_short_detail = QLabel("Remaining: 100.0%", self.card)
+        self.lbl_short_detail = QLabel("Remaining: 100.0%", self.short_container)
         self.lbl_short_detail.setObjectName("statsHighlight")
-        self.lbl_short_reset = QLabel("Resets in --", self.card)
+        self.lbl_short_reset = QLabel("Resets in --", self.short_container)
         self.lbl_short_reset.setObjectName("statsText")
         short_stats.addWidget(self.lbl_short_detail)
         short_stats.addStretch()
         short_stats.addWidget(self.lbl_short_reset)
         short_box.addLayout(short_stats)
 
-        card_layout.addLayout(short_box)
+        card_layout.addWidget(self.short_container)
 
         root_layout = QVBoxLayout(self)
         root_layout.setContentsMargins(12, 12, 12, 12)
@@ -326,6 +328,7 @@ class GeminiQuotaWidget(QWidget):
         # 1. 헤더 뱃지
         s = summary.short_term
         self.badge_group.setText(summary.group_name.replace(" Models", ""))
+        self.badge_tier.setText(summary.account_tier.upper())
         self.badge_tier.setToolTip(f"{summary.account_email} ({summary.account_tier} Plan)")
 
         # 2. 주간 남은 한도 (Weekly Limit Remaining) - 상단
@@ -336,12 +339,17 @@ class GeminiQuotaWidget(QWidget):
         self.bar_weekly.setValue(int(w.remaining_pct * 10))
         self.apply_bar_color(self.bar_weekly, self.lbl_weekly_pct, w.remaining_pct)
 
-        # 3. 5시간/일간 남은 한도 (Five Hour Limit Remaining) - 하단
-        self.lbl_short_pct.setText(f"{s.remaining_pct:.1f}%")
-        self.lbl_short_detail.setText(f"Remaining: {s.remaining_pct:.1f}% (Used {s.used_pct:.1f}%)")
-        self.lbl_short_reset.setText(f"Resets in {s.remaining_time_str}")
-        self.bar_short.setValue(int(s.remaining_pct * 10))
-        self.apply_bar_color(self.bar_short, self.lbl_short_pct, s.remaining_pct)
+        # 3. 5시간/일간 남은 한도 (Five Hour Limit Remaining) - 하단 (서버가 5h 버킷을 제공할 때만 표시)
+        was_short_visible = self.short_container.isVisible()
+        self.short_container.setVisible(summary.has_short_term)
+        if summary.has_short_term:
+            self.lbl_short_pct.setText(f"{s.remaining_pct:.1f}%")
+            self.lbl_short_detail.setText(f"Remaining: {s.remaining_pct:.1f}% (Used {s.used_pct:.1f}%)")
+            self.lbl_short_reset.setText(f"Resets in {s.remaining_time_str}")
+            self.bar_short.setValue(int(s.remaining_pct * 10))
+            self.apply_bar_color(self.bar_short, self.lbl_short_pct, s.remaining_pct)
+        if was_short_visible != summary.has_short_term:
+            self.adjustSize()
 
         self.btn_sync.setEnabled(not self.tracker.is_fetching)
 
@@ -393,7 +401,9 @@ class GeminiQuotaWidget(QWidget):
 
         # 2. 리셋 카운트다운 만료(00:00:00) 시 실시간 자동 강제 갱신
         summary = self.tracker.get_quota_summary_data()
-        if summary.short_term.remaining_time_str == "00:00:00" and not self.tracker.is_fetching:
+        short_expired = summary.has_short_term and summary.short_term.remaining_time_str == "00:00:00"
+        weekly_expired = bool(summary.weekly.reset_time_str) and summary.weekly.remaining_time_str == "00:00:00"
+        if (short_expired or weekly_expired) and not self.tracker.is_fetching:
             self.trigger_sync(force_refresh=True)
             return
 
